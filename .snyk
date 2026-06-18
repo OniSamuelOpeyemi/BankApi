@@ -1,0 +1,40 @@
+# .snyk — Snyk Security Policy
+# ─────────────────────────────────────────────────────────────────────
+# Controls which vulnerabilities to ignore and why.
+# Every ignore MUST have a justification and expiry date.
+# Finance sector: we only suppress Low severity with documented reason.
+# High and Critical are NEVER suppressed — they always block the pipeline.
+#
+# Apply this policy: snyk test --policy-path=.snyk
+# ─────────────────────────────────────────────────────────────────────
+
+version: v1.25.0
+
+# Fail the pipeline on high or critical vulnerabilities
+# (configured via --severity-threshold=high in pipeline commands)
+
+ignore:
+  # Example: Suppress a known Low-severity advisory in a dev-only package
+  # SNYK-JS-EXAMPLE-12345:
+  #   - '*':
+  #       reason: >
+  #         Dev-only dependency (jest), not present in production Docker image.
+  #         Verified: package not reachable via production code paths.
+  #       expires: '2025-06-01T00:00:00.000Z'
+  #       created: '2025-01-01T00:00:00.000Z'
+
+  # Real-world pattern: Intentionally empty — no suppressions for banking app.
+  # All vulnerabilities must be remediated or accepted via formal risk process.
+  {}
+
+patch: {}
+
+# ─── SCANNING SCOPE ──────────────────────────────────────────────────
+# What Snyk scans in this project:
+#
+#   1. snyk test                    → npm dependency CVEs (package.json)
+#   2. snyk code test               → static code analysis + secret detection
+#   3. snyk container test IMAGE    → Docker base image + OS package CVEs
+#   4. snyk iac test                → IaC misconfigs (not applicable here)
+#
+# All 3 run as separate pipeline stages (see azure-pipelines.yml)

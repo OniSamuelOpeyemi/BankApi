@@ -1,0 +1,625 @@
+# ═══════════════════════════════════════════════════════════════════════
+# azure-pipelines.yml — BankAPI Complete CI/CD Pipeline
+# ═══════════════════════════════════════════════════════════════════════
+#
+# STAGES (sequential — each blocks on previous):
+#   1. Build         — install deps, build Docker image, push to registry
+#   2. API Tests     — Postman/Newman collection via Docker
+#   3. UI Tests      — Cypress E2E + Selenium parallel
+#   4. Security      — Snyk dep + code + container scans (BLOCKING gate)
+#   5. Performance   — JMeter load test with SLA threshold gate
+#   6. Deploy        — Staging deploy (only if all gates pass)
+#
+# TRIGGERS:
+#   - Every commit to main/develop: runs stages 1-5
+#   - PR to main: runs stages 1-4 (no perf, no deploy)
+#   - Nightly schedule (02:00): runs full suite including regression
+#
+# VARIABLES (set as Azure DevOps secret variables — never in YAML):
+#   SNYK_TOKEN         — Snyk API token
+#   DOCKER_REGISTRY    — ACR login server (e.g. mybank.azurecr.io)
+#   DOCKER_USERNAME    — ACR username
+#   DOCKER_PASSWORD    — ACR password (secret)
+#   JWT_SECRET_STAGING — JWT secret for staging environment
+# ═══════════════════════════════════════════════════════════════════════
+
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+      - 'feature/*'
+  paths:
+    exclude:
+      - '*.md'
+      - 'docs/**'
+
+pr:
+  branches:
+    include:
+      - main
+      - develop
+
+# Nightly full regression run
+schedules:
+  - cron: "0 2 * * *"
+    displayName: "Nightly regression — 02:00 UTC"
+    branches:
+      include:
+        - main
+    always: true  # run even if no changes
+
+variables:
+  # Non-secret variables
+  IMAGE_NAME:         "bankapi"
+  IMAGE_TAG:          "$(Build.BuildId)"
+  FULL_IMAGE:         "$(DOCKER_REGISTRY)/$(IMAGE_NAME):$(IMAGE_TAG)"
+  NODE_VERSION:       "20.x"
+  PYTHON_VERSION:     "3.11"
+
+  # Pipeline behaviour
+  IS_MAIN_BRANCH:     $[eq(variables['Build.SourceBranch'], 'refs/heads/main')]
+  IS_NIGHTLY:         $[eq(variables['Build.Reason'], 'Schedule')]
+
+pool:
+  vmImage: "ubuntu-latest"
+
+# ═══════════════════════════════════════════════════════════════════════
+# STAGE 1 — BUILD
+# ═══════════════════════════════════════════════════════════════════════
+stages:
+
+- stage: Build
+  displayName: "1 — Build & Package"
+  jobs:
+
+  - job: BuildAndPush
+    displayName: "Build Docker image + push to ACR"
+    steps:
+
+    - task: NodeTool@0
+      displayName: "Install Node.js $(NODE_VERSION)"
+      inputs:
+        versionSpec: "$(NODE_VERSION)"
+
+    - script: |
+        cd app
+        npm ci
+        echo "✔ Dependencies installed"
+      displayName: "Install app dependencies"
+
+    - task: Docker@2
+      displayName: "Build Docker image"
+      inputs:
+        command: build
+        dockerfile: "app/Dockerfile"
+        buildContext: "app"
+        repository: "$(DOCKER_REGISTRY)/$(IMAGE_NAME)"
+        tags: |
+          $(IMAGE_TAG)
+          latest
+        arguments: "--target production"
+
+    # Security: scan image before pushing (fail before registry pollution)
+    - script: |
+        npm install -g snyk
+        snyk auth $(SNYK_TOKEN)
+        snyk container test $(DOCKER_REGISTRY)/$(IMAGE_NAME):$(IMAGE_TAG) \
+          --severity-threshold=high \
+          --policy-path=.snyk \
+          --json-file-output=$(Build.ArtifactStagingDirectory)/snyk-container-build.json \
+          || EXIT=$?
+        if [ "${EXIT:-0}" -ne 0 ]; then
+          echo "##vso[task.logissue type=error]Container image has HIGH/CRITICAL CVEs. Blocking push."
+          exit 1
+        fi
+      displayName: "Pre-push container security scan (Snyk)"
+      env:
+        SNYK_TOKEN: $(SNYK_TOKEN)
+
+    - task: Docker@2
+      displayName: "Push image to ACR"
+      condition: and(succeeded(), eq(variables.IS_MAIN_BRANCH, 'true'))
+      inputs:
+        command: push
+        repository: "$(DOCKER_REGISTRY)/$(IMAGE_NAME)"
+        tags: |
+          $(IMAGE_TAG)
+          latest
+
+    # Publish image digest for traceability
+    - script: |
+        echo "Image: $(FULL_IMAGE)" > $(Build.ArtifactStagingDirectory)/image-info.txt
+        echo "BuildId: $(Build.BuildId)" >> $(Build.ArtifactStagingDirectory)/image-info.txt
+        echo "CommitSHA: $(Build.SourceVersion)" >> $(Build.ArtifactStagingDirectory)/image-info.txt
+        echo "Branch: $(Build.SourceBranch)" >> $(Build.ArtifactStagingDirectory)/image-info.txt
+        cat $(Build.ArtifactStagingDirectory)/image-info.txt
+      displayName: "Record image metadata"
+
+    - publish: $(Build.ArtifactStagingDirectory)
+      artifact: build-artifacts
+      displayName: "Publish build artifacts"
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# STAGE 2 — API TESTS (Postman/Newman)
+# ═══════════════════════════════════════════════════════════════════════
+
+- stage: ApiTests
+  displayName: "2 — API Tests (Postman/Newman)"
+  dependsOn: Build
+  condition: succeeded()
+  jobs:
+
+  - job: PostmanTests
+    displayName: "Run Postman collection via Newman"
+    services:
+      bankapi: bankapi  # Spin up API as a service container
+    container:
+      image: postman/newman:6
+    steps:
+
+    # Wait for API to be healthy
+    - script: |
+        echo "Waiting for BankAPI to be ready..."
+        for i in {1..30}; do
+          if curl -sf http://localhost:3000/health > /dev/null; then
+            echo "✔ BankAPI is healthy"
+            break
+          fi
+          echo "  Attempt $i/30 — retrying..."
+          sleep 3
+        done
+      displayName: "Wait for BankAPI health check"
+
+    - script: |
+        newman run tests/api/BankAPI.postman_collection.json \
+          --environment tests/api/environments/test.postman_environment.json \
+          --env-var "base_url=http://localhost:3000" \
+          --reporters cli,junit,htmlextra \
+          --reporter-junit-export reports/postman/junit-results.xml \
+          --reporter-htmlextra-export reports/postman/html-report.html \
+          --reporter-htmlextra-title "BankAPI Postman Report — Build $(Build.BuildId)" \
+          --bail failure \
+          --color on
+      displayName: "Run Newman API tests"
+
+    - task: PublishTestResults@2
+      displayName: "Publish Postman results to Azure Test Plans"
+      condition: always()
+      inputs:
+        testResultsFormat: "JUnit"
+        testResultsFiles: "reports/postman/junit-results.xml"
+        testRunTitle: "API Tests — Build $(Build.BuildId)"
+        mergeTestResults: true
+        failTaskOnFailedTests: true
+
+    - publish: reports/postman
+      artifact: postman-reports
+      condition: always()
+      displayName: "Publish Postman HTML report"
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# STAGE 3 — UI & INTEGRATION TESTS (Cypress + Selenium)
+# ═══════════════════════════════════════════════════════════════════════
+
+- stage: UiTests
+  displayName: "3 — UI & Integration Tests"
+  dependsOn: ApiTests
+  condition: succeeded()
+  jobs:
+
+  # ── Cypress E2E (runs in parallel with Selenium) ───────────────────
+  - job: CypressTests
+    displayName: "Cypress E2E Tests"
+    steps:
+
+    - task: NodeTool@0
+      inputs:
+        versionSpec: "$(NODE_VERSION)"
+
+    - script: |
+        cd tests/e2e/cypress
+        npm ci
+      displayName: "Install Cypress dependencies"
+
+    # Start the app under test
+    - script: |
+        cd app && npm ci
+        NODE_ENV=test node server.js &
+        sleep 5
+        curl -sf http://localhost:3000/health || (echo "App failed to start"; exit 1)
+      displayName: "Start BankAPI for Cypress"
+
+    # Run smoke tests first (fast feedback)
+    - script: |
+        cd tests/e2e/cypress
+        npx cypress run \
+          --spec "cypress/integration/auth/**/*.cy.js" \
+          --env "API_URL=http://localhost:3000/api" \
+          --reporter junit \
+          --reporter-options "mochaFile=reports/cypress/smoke-[hash].xml,toConsole=true"
+      displayName: "Run Cypress — Auth smoke tests"
+
+    # Full E2E suite
+    - script: |
+        cd tests/e2e/cypress
+        npx cypress run \
+          --spec "cypress/integration/**/*.cy.js" \
+          --env "API_URL=http://localhost:3000/api" \
+          --reporter junit \
+          --reporter-options "mochaFile=reports/cypress/e2e-[hash].xml,toConsole=true"
+      displayName: "Run Cypress — Full E2E suite"
+
+    - task: PublishTestResults@2
+      displayName: "Publish Cypress results"
+      condition: always()
+      inputs:
+        testResultsFormat: "JUnit"
+        testResultsFiles: "tests/e2e/cypress/reports/**/*.xml"
+        testRunTitle: "Cypress E2E — Build $(Build.BuildId)"
+        failTaskOnFailedTests: true
+
+    - publish: tests/e2e/cypress/cypress/videos
+      artifact: cypress-videos
+      condition: failed()
+      displayName: "Publish Cypress failure videos"
+
+    - publish: tests/e2e/cypress/cypress/screenshots
+      artifact: cypress-screenshots
+      condition: failed()
+      displayName: "Publish Cypress failure screenshots"
+
+
+  # ── Selenium Java (parallel job) ──────────────────────────────────
+  - job: SeleniumTests
+    displayName: "Selenium Java Tests"
+    steps:
+
+    - task: JavaToolInstaller@0
+      displayName: "Install Java 17"
+      inputs:
+        versionSpec: "17"
+        jdkArchitectureOption: "x64"
+        jdkSourceOption: "PreInstalled"
+
+    - script: |
+        cd app && npm ci
+        NODE_ENV=test node server.js &
+        sleep 5
+        curl -sf http://localhost:3000/health
+      displayName: "Start BankAPI for Selenium"
+
+    - task: Maven@3
+      displayName: "Run Selenium TestNG tests"
+      inputs:
+        mavenPomFile: "tests/ui/selenium/pom.xml"
+        goals: "test"
+        options: >
+          -Dbase.url=http://localhost:3000
+          -Dapi.url=http://localhost:3000/api
+          -Dbrowser=chrome
+          -Dheadless=true
+          -Dgroups=smoke,regression
+        publishJUnitResults: true
+        testResultsFiles: "tests/ui/selenium/target/surefire-reports/TEST-*.xml"
+        testRunTitle: "Selenium Tests — Build $(Build.BuildId)"
+
+    # Generate Allure report
+    - script: |
+        cd tests/ui/selenium
+        mvn allure:report -q
+      displayName: "Generate Allure report"
+      condition: always()
+
+    - publish: tests/ui/selenium/target/site/allure-maven-plugin
+      artifact: allure-report
+      condition: always()
+      displayName: "Publish Allure report"
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# STAGE 4 — SECURITY SCANNING (Snyk — BLOCKING GATE)
+# ═══════════════════════════════════════════════════════════════════════
+
+- stage: SecurityScan
+  displayName: "4 — Security Scanning (Snyk)"
+  dependsOn: UiTests
+  condition: succeeded()
+  jobs:
+
+  - job: SnykScans
+    displayName: "Snyk — Dependency + Code + Container"
+    steps:
+
+    - task: NodeTool@0
+      inputs:
+        versionSpec: "$(NODE_VERSION)"
+
+    - script: npm install -g snyk
+      displayName: "Install Snyk CLI"
+
+    - script: snyk auth $(SNYK_TOKEN)
+      displayName: "Authenticate Snyk"
+      env:
+        SNYK_TOKEN: $(SNYK_TOKEN)
+
+    # ── SCAN 1: Dependency vulnerabilities ──────────────────────────
+    - script: |
+        mkdir -p reports/snyk
+        cd app
+        snyk test \
+          --severity-threshold=high \
+          --policy-path=../.snyk \
+          --json-file-output=../reports/snyk/dep-results.json \
+          --sarif-file-output=../reports/snyk/dep-results.sarif \
+          2>&1 | tee ../reports/snyk/dep-report.txt
+      displayName: "Snyk — Dependency CVE scan"
+      env:
+        SNYK_TOKEN: $(SNYK_TOKEN)
+
+    # ── SCAN 2: Static code analysis + credential detection ─────────
+    - script: |
+        snyk code test \
+          --severity-threshold=high \
+          --sarif-file-output=reports/snyk/code-results.sarif \
+          2>&1 | tee reports/snyk/code-report.txt
+      displayName: "Snyk — Code + secret scan"
+      env:
+        SNYK_TOKEN: $(SNYK_TOKEN)
+
+    # ── SCAN 3: Container image CVE scan ────────────────────────────
+    - script: |
+        snyk container test $(DOCKER_REGISTRY)/$(IMAGE_NAME):$(IMAGE_TAG) \
+          --severity-threshold=high \
+          --policy-path=.snyk \
+          --file=app/Dockerfile \
+          --json-file-output=reports/snyk/container-results.json \
+          --sarif-file-output=reports/snyk/container-results.sarif \
+          2>&1 | tee reports/snyk/container-report.txt
+      displayName: "Snyk — Container image CVE scan"
+      env:
+        SNYK_TOKEN: $(SNYK_TOKEN)
+      condition: eq(variables.IS_MAIN_BRANCH, 'true')
+
+    # Publish SARIF results (shows in Azure Security tab)
+    - task: PublishBuildArtifacts@1
+      displayName: "Publish Snyk SARIF reports"
+      condition: always()
+      inputs:
+        pathToPublish: "reports/snyk"
+        artifactName: "snyk-reports"
+
+    # Publish security scan results to Azure DevOps Security tab
+    - task: PublishSecurityAnalysisLogs@3
+      displayName: "Publish to Azure Security tab"
+      condition: always()
+      inputs:
+        ArtifactName: "CodeAnalysisLogs"
+        ArtifactType: "Container"
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# STAGE 5 — PERFORMANCE TESTING (JMeter — SLA gate)
+# ═══════════════════════════════════════════════════════════════════════
+
+- stage: PerformanceTest
+  displayName: "5 — Performance Testing (JMeter)"
+  dependsOn: SecurityScan
+  # Only run perf on main branch and nightly — too slow for every feature branch
+  condition: |
+    and(
+      succeeded(),
+      or(
+        eq(variables.IS_MAIN_BRANCH, 'true'),
+        eq(variables.IS_NIGHTLY, 'true')
+      )
+    )
+  jobs:
+
+  - job: JMeterLoadTest
+    displayName: "JMeter Load Test + SLA Assertion"
+    timeoutInMinutes: 30
+    steps:
+
+    - task: UsePythonVersion@0
+      inputs:
+        versionSpec: "$(PYTHON_VERSION)"
+        addToPath: true
+
+    # Start BankAPI
+    - task: NodeTool@0
+      inputs:
+        versionSpec: "$(NODE_VERSION)"
+
+    - script: |
+        cd app && npm ci
+        NODE_ENV=test JWT_SECRET=$(JWT_SECRET_STAGING) node server.js &
+        sleep 8
+        curl -sf http://localhost:3000/health
+        echo "✔ BankAPI ready for load testing"
+      displayName: "Start BankAPI for JMeter"
+      env:
+        JWT_SECRET_STAGING: $(JWT_SECRET_STAGING)
+
+    # Install JMeter
+    - script: |
+        JMETER_VERSION="5.6.3"
+        wget -q "https://archive.apache.org/dist/jmeter/binaries/apache-jmeter-${JMETER_VERSION}.tgz"
+        tar -xzf "apache-jmeter-${JMETER_VERSION}.tgz"
+        echo "##vso[task.prependpath]$(pwd)/apache-jmeter-${JMETER_VERSION}/bin"
+        echo "✔ JMeter ${JMETER_VERSION} installed"
+      displayName: "Install JMeter"
+
+    # Run load test
+    - script: |
+        mkdir -p reports/jmeter/html-report
+
+        jmeter -n \
+          -t tests/performance/bankapi-load.jmx \
+          -l reports/jmeter/results.jtl \
+          -e -o reports/jmeter/html-report \
+          -Jhost=localhost \
+          -Jport=3000 \
+          -Jthreads=200 \
+          -Jrampup=60 \
+          -Jduration=180 \
+          -j reports/jmeter/jmeter.log
+
+        echo "✔ Load test complete"
+        echo ""
+        echo "Results summary:"
+        grep -E "^[A-Z]" reports/jmeter/html-report/statistics.json 2>/dev/null || true
+      displayName: "Run JMeter load test (200 users, 3 min)"
+
+    # Assert SLA thresholds — BLOCKS PIPELINE if breached
+    - script: |
+        python tests/performance/assert_thresholds.py \
+          reports/jmeter/results.jtl \
+          --p95 2000 \
+          --p99 5000 \
+          --avg 800 \
+          --error-rate 1.0 \
+          --throughput 10 \
+          --output-json reports/jmeter/sla-report.json
+      displayName: "Assert SLA thresholds (p95 < 2s, errors < 1%)"
+
+    - publish: reports/jmeter
+      artifact: jmeter-reports
+      condition: always()
+      displayName: "Publish JMeter HTML report"
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# STAGE 6 — DEPLOY TO STAGING
+# ═══════════════════════════════════════════════════════════════════════
+
+- stage: DeployStaging
+  displayName: "6 — Deploy to Staging"
+  dependsOn:
+    - PerformanceTest
+    - SecurityScan
+  condition: |
+    and(
+      succeeded(),
+      eq(variables.IS_MAIN_BRANCH, 'true'),
+      ne(variables.IS_NIGHTLY, 'true')
+    )
+  jobs:
+
+  - deployment: DeployToStaging
+    displayName: "Deploy BankAPI to staging"
+    environment: "staging"  # Azure DevOps environment with approval gate
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+
+          - download: current
+            artifact: build-artifacts
+
+          - script: |
+              echo "Deploying $(FULL_IMAGE) to staging..."
+              # In real project: kubectl set image deployment/bankapi bankapi=$(FULL_IMAGE)
+              # Or: az webapp config container set --name bankapi-staging ...
+              echo "✔ Deployed $(IMAGE_TAG) to staging"
+              echo "  Staging URL: https://bankapi-staging.yourdomain.com"
+            displayName: "Deploy to staging environment"
+
+          # Post-deploy smoke test against staging
+          - script: |
+              echo "Running post-deploy smoke tests against staging..."
+              sleep 10  # wait for pods to be ready
+
+              STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://bankapi-staging.yourdomain.com/health)
+              if [ "$STATUS" = "200" ]; then
+                echo "✔ Staging health check passed"
+              else
+                echo "✘ Staging health check FAILED (HTTP $STATUS)"
+                exit 1
+              fi
+            displayName: "Post-deploy health check"
+
+          - script: |
+              # Run a fast Postman smoke collection against staging
+              newman run tests/api/BankAPI.postman_collection.json \
+                --env-var "base_url=https://bankapi-staging.yourdomain.com" \
+                --folder "0 — Health & Setup" \
+                --folder "1 — Authentication" \
+                --reporters cli
+            displayName: "Post-deploy API smoke test"
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# STAGE 7 — NIGHTLY REGRESSION (scheduled only)
+# ═══════════════════════════════════════════════════════════════════════
+
+- stage: NightlyRegression
+  displayName: "7 — Nightly Regression Suite"
+  dependsOn: Build
+  condition: eq(variables.IS_NIGHTLY, 'true')
+  jobs:
+
+  - job: FullRegression
+    displayName: "Full regression — all test suites"
+    timeoutInMinutes: 90
+    steps:
+
+    - task: NodeTool@0
+      inputs:
+        versionSpec: "$(NODE_VERSION)"
+
+    - script: |
+        cd app && npm ci
+        NODE_ENV=test node server.js &
+        sleep 5
+        curl -sf http://localhost:3000/health
+      displayName: "Start BankAPI"
+
+    - script: |
+        cd tests/e2e/cypress
+        npm ci
+        npx cypress run \
+          --spec "cypress/integration/**/*.cy.js" \
+          --env "API_URL=http://localhost:3000/api" \
+          --reporter junit \
+          --reporter-options "mochaFile=reports/nightly/cypress-[hash].xml"
+      displayName: "Full Cypress regression"
+
+    - script: |
+        newman run tests/api/BankAPI.postman_collection.json \
+          --environment tests/api/environments/test.postman_environment.json \
+          --env-var "base_url=http://localhost:3000" \
+          --reporters cli,junit \
+          --reporter-junit-export reports/nightly/postman-results.xml
+      displayName: "Full Postman API regression"
+
+    - task: PublishTestResults@2
+      displayName: "Publish nightly regression results"
+      condition: always()
+      inputs:
+        testResultsFormat: "JUnit"
+        testResultsFiles: "reports/nightly/**/*.xml"
+        testRunTitle: "Nightly Regression — $(Build.BuildId)"
+        failTaskOnFailedTests: true
+
+    # Send Slack notification on nightly failure
+    - script: |
+        if [ "$(Agent.JobStatus)" = "Failed" ]; then
+          curl -s -X POST "$SLACK_WEBHOOK_URL" \
+            -H 'Content-type: application/json' \
+            --data '{
+              "text": "🔴 *Nightly Regression FAILED* — BankAPI\nBuild: '"$(Build.BuildId)"'\nBranch: '"$(Build.SourceBranch)"'\n<$(Build.BuildUri)|View pipeline>"
+            }'
+        else
+          curl -s -X POST "$SLACK_WEBHOOK_URL" \
+            -H 'Content-type: application/json' \
+            --data '{
+              "text": "✅ *Nightly Regression PASSED* — BankAPI\nBuild: '"$(Build.BuildId)"'"
+            }'
+        fi
+      displayName: "Notify Slack"
+      condition: always()
+      env:
+        SLACK_WEBHOOK_URL: $(SLACK_WEBHOOK_URL)

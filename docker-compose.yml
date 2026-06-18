@@ -1,0 +1,85 @@
+version: '3.9'
+
+services:
+  # ─── Mock Bank API ─────────────────────────────────────────────────
+  bankapi:
+    build:
+      context: ./app
+      target: production
+    container_name: bankapi
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=test
+      - PORT=3000
+      - JWT_SECRET=test-jwt-secret-not-for-production
+      - ALLOWED_ORIGIN=http://localhost:4000
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - banknet
+
+  # ─── Cypress Test Runner ───────────────────────────────────────────
+  cypress:
+    image: cypress/included:13.6.2
+    container_name: cypress-runner
+    depends_on:
+      bankapi:
+        condition: service_healthy
+    environment:
+      - CYPRESS_BASE_URL=http://bankapi:3000
+      - CYPRESS_API_URL=http://bankapi:3000/api
+    working_dir: /e2e
+    volumes:
+      - ./tests/e2e/cypress:/e2e
+      - ./reports/cypress:/e2e/cypress/reports
+    networks:
+      - banknet
+    profiles: ["test"]
+
+  # ─── Newman (Postman CLI) Runner ───────────────────────────────────
+  newman:
+    image: postman/newman:6
+    container_name: newman-runner
+    depends_on:
+      bankapi:
+        condition: service_healthy
+    volumes:
+      - ./tests/api:/etc/newman
+      - ./reports/postman:/reports
+    command: >
+      run /etc/newman/BankAPI.postman_collection.json
+      --environment /etc/newman/environments/test.postman_environment.json
+      --reporters cli,junit,htmlextra
+      --reporter-junit-export /reports/postman-results.xml
+      --reporter-htmlextra-export /reports/postman-report.html
+    networks:
+      - banknet
+    profiles: ["test"]
+
+  # ─── JMeter Performance Runner ─────────────────────────────────────
+  jmeter:
+    image: justb4/jmeter:5.6.3
+    container_name: jmeter-runner
+    depends_on:
+      bankapi:
+        condition: service_healthy
+    volumes:
+      - ./tests/performance:/jmeter/tests
+      - ./reports/jmeter:/jmeter/results
+    command: >
+      -n -t /jmeter/tests/bankapi-load.jmx
+      -l /jmeter/results/results.jtl
+      -e -o /jmeter/results/html-report
+      -Jhost=bankapi -Jport=3000
+    networks:
+      - banknet
+    profiles: ["performance"]
+
+networks:
+  banknet:
+    driver: bridge

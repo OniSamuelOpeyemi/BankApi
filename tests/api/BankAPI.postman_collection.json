@@ -1,0 +1,602 @@
+{
+  "info": {
+    "name": "BankAPI — Complete Test Suite",
+    "_postman_id": "bankapi-test-suite-v1",
+    "description": "Industry-grade API test collection covering auth, accounts, transfers, security edge cases and integration flows.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:3000" },
+    { "key": "auth_token", "value": "" },
+    { "key": "account_id_savings", "value": "" },
+    { "key": "account_id_current", "value": "" },
+    { "key": "last_transaction_id", "value": "" }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Global pre-request: log request details for debugging",
+          "console.log(`[PRE] ${pm.request.method} ${pm.request.url}`);"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "0 — Health & Setup",
+      "item": [
+        {
+          "name": "Health Check",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Response time < 200ms', () => pm.expect(pm.response.responseTime).to.be.below(200));",
+                  "",
+                  "const json = pm.response.json();",
+                  "pm.test('Status is healthy', () => pm.expect(json.status).to.equal('healthy'));",
+                  "pm.test('Has timestamp', () => pm.expect(json.timestamp).to.be.a('string'));",
+                  "pm.test('Has version', () => pm.expect(json.version).to.match(/^\\d+\\.\\d+\\.\\d+$/));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/health"
+          }
+        },
+        {
+          "name": "Reset DB (test isolation)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('DB reset successful', () => pm.response.to.have.status(200));",
+                  "console.log('[SETUP] Database reset to initial state');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/test/reset"
+          }
+        }
+      ]
+    },
+    {
+      "name": "1 — Authentication",
+      "item": [
+        {
+          "name": "Login — valid credentials",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Response time < 500ms', () => pm.expect(pm.response.responseTime).to.be.below(500));",
+                  "",
+                  "const json = pm.response.json();",
+                  "",
+                  "pm.test('Returns JWT token', () => {",
+                  "  pm.expect(json.token).to.be.a('string').and.to.have.length.above(20);",
+                  "});",
+                  "",
+                  "pm.test('Token has correct structure (3 parts)', () => {",
+                  "  const parts = json.token.split('.');",
+                  "  pm.expect(parts).to.have.lengthOf(3);",
+                  "});",
+                  "",
+                  "pm.test('ExpiresIn is 3600', () => pm.expect(json.expiresIn).to.equal(3600));",
+                  "",
+                  "pm.test('User object present', () => {",
+                  "  pm.expect(json.user).to.have.all.keys('id', 'name', 'email', 'role');",
+                  "});",
+                  "",
+                  "pm.test('Password NOT in response (security)', () => {",
+                  "  pm.expect(JSON.stringify(json)).to.not.include('password');",
+                  "  pm.expect(JSON.stringify(json)).to.not.include('hash');",
+                  "});",
+                  "",
+                  "// Chain token to subsequent requests",
+                  "pm.collectionVariables.set('auth_token', json.token);",
+                  "console.log('[AUTH] Token saved:', json.token.substring(0,20) + '...');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"james@banktest.com\",\n  \"password\": \"BankTest@123\"\n}"
+            },
+            "url": "{{base_url}}/api/auth/login"
+          }
+        },
+        {
+          "name": "Login — wrong password (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 401 for wrong password', () => pm.response.to.have.status(401));",
+                  "pm.test('Error message does not reveal if email exists (IDOR prevention)', () => {",
+                  "  const json = pm.response.json();",
+                  "  pm.expect(json.error).to.equal('Invalid credentials');",
+                  "  // Should NOT say 'wrong password' or 'email not found'",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"james@banktest.com\",\n  \"password\": \"WrongPassword\"\n}"
+            },
+            "url": "{{base_url}}/api/auth/login"
+          }
+        },
+        {
+          "name": "Login — missing fields (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 400 when fields missing', () => pm.response.to.have.status(400));",
+                  "pm.test('Error message present', () => {",
+                  "  pm.expect(pm.response.json().error).to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"email\": \"james@banktest.com\"}" },
+            "url": "{{base_url}}/api/auth/login"
+          }
+        },
+        {
+          "name": "Login — SQL injection attempt (security)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('SQL injection does NOT return 200', () => {",
+                  "  pm.expect(pm.response.code).to.not.equal(200);",
+                  "});",
+                  "pm.test('Does not expose DB error in response', () => {",
+                  "  const body = pm.response.text();",
+                  "  pm.expect(body.toLowerCase()).to.not.include('sql');",
+                  "  pm.expect(body.toLowerCase()).to.not.include('syntax error');",
+                  "  pm.expect(body.toLowerCase()).to.not.include('sqlite');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"' OR 1=1 --\",\n  \"password\": \"anything\"\n}"
+            },
+            "url": "{{base_url}}/api/auth/login"
+          }
+        },
+        {
+          "name": "Unauthenticated request (401)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 401 without token', () => pm.response.to.have.status(401));",
+                  "pm.test('WWW-Authenticate or error message present', () => {",
+                  "  pm.expect(pm.response.json().error).to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{base_url}}/api/accounts"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2 — Account Management",
+      "item": [
+        {
+          "name": "Get all accounts",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "",
+                  "const json = pm.response.json();",
+                  "pm.test('Returns accounts array', () => pm.expect(json.accounts).to.be.an('array'));",
+                  "pm.test('Count matches array length', () => pm.expect(json.count).to.equal(json.accounts.length));",
+                  "",
+                  "const account = json.accounts[0];",
+                  "pm.test('Account has required fields', () => {",
+                  "  pm.expect(account).to.have.all.keys('id', 'accountNumber', 'type', 'balance', 'currency', 'status');",
+                  "});",
+                  "",
+                  "pm.test('Balance is a number', () => pm.expect(account.balance).to.be.a('number'));",
+                  "pm.test('Currency is NGN', () => pm.expect(account.currency).to.equal('NGN'));",
+                  "",
+                  "pm.test('No sensitive fields leaked', () => {",
+                  "  pm.expect(JSON.stringify(json)).to.not.include('userId');",
+                  "});",
+                  "",
+                  "// Save account IDs for later tests",
+                  "const savings = json.accounts.find(a => a.type === 'savings');",
+                  "const current = json.accounts.find(a => a.type === 'current');",
+                  "pm.collectionVariables.set('account_id_savings', savings.id);",
+                  "pm.collectionVariables.set('account_id_current', current.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{auth_token}}" }],
+            "url": "{{base_url}}/api/accounts"
+          }
+        },
+        {
+          "name": "Get account balance",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "",
+                  "const json = pm.response.json();",
+                  "pm.test('Has balance field', () => pm.expect(json.balance).to.be.a('number'));",
+                  "pm.test('Balance is non-negative', () => pm.expect(json.balance).to.be.at.least(0));",
+                  "pm.test('Has asOf timestamp', () => pm.expect(json.asOf).to.be.a('string'));",
+                  "",
+                  "// Save balance for transfer validation later",
+                  "pm.collectionVariables.set('savings_balance_before', json.balance);",
+                  "console.log('[ACCOUNTS] Savings balance:', json.balance);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{auth_token}}" }],
+            "url": "{{base_url}}/api/accounts/{{account_id_savings}}/balance"
+          }
+        },
+        {
+          "name": "IDOR check — access other user's account (403)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// IDOR = Insecure Direct Object Reference",
+                  "// A user should NOT be able to access another user's account by guessing the ID",
+                  "pm.test('Cannot access admin account (403 or 404)', () => {",
+                  "  pm.expect([403, 404]).to.include(pm.response.code);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{auth_token}}" }],
+            "url": "{{base_url}}/api/accounts/acc_admin_001"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3 — Transfers",
+      "item": [
+        {
+          "name": "Valid transfer between own accounts",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 201 Created', () => pm.response.to.have.status(201));",
+                  "",
+                  "const json = pm.response.json();",
+                  "pm.test('Transaction ID present', () => pm.expect(json.transaction.id).to.be.a('string'));",
+                  "pm.test('Transaction status is completed', () => pm.expect(json.transaction.status).to.equal('completed'));",
+                  "pm.test('Amount is correct', () => pm.expect(json.transaction.amount).to.equal(10000));",
+                  "",
+                  "// BUG DETECTION: Should NOT return recipient's balance",
+                  "pm.test('[BUG CHECK] Response should not leak toBalance', () => {",
+                  "  // This test INTENTIONALLY FAILS to document the security bug",
+                  "  pm.expect(json).to.not.have.property('toBalance');",
+                  "});",
+                  "",
+                  "pm.collectionVariables.set('last_transaction_id', json.transaction.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{auth_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fromAccountId\": \"{{account_id_savings}}\",\n  \"toAccountId\": \"{{account_id_current}}\",\n  \"amount\": 10000,\n  \"description\": \"Test transfer\"\n}"
+            },
+            "url": "{{base_url}}/api/transfers"
+          }
+        },
+        {
+          "name": "Balance deducted correctly after transfer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "",
+                  "const json = pm.response.json();",
+                  "const balanceBefore = pm.collectionVariables.get('savings_balance_before');",
+                  "const expectedBalance = parseFloat(balanceBefore) - 10000;",
+                  "",
+                  "pm.test('Balance decreased by transfer amount', () => {",
+                  "  pm.expect(json.balance).to.equal(expectedBalance);",
+                  "});",
+                  "",
+                  "console.log(`[TRANSFER] Before: ${balanceBefore}, After: ${json.balance}, Expected: ${expectedBalance}`);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{auth_token}}" }],
+            "url": "{{base_url}}/api/accounts/{{account_id_savings}}/balance"
+          }
+        },
+        {
+          "name": "Transfer — insufficient funds (422)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 422 Unprocessable Entity', () => pm.response.to.have.status(422));",
+                  "pm.test('Error message mentions insufficient funds', () => {",
+                  "  pm.expect(pm.response.json().error.toLowerCase()).to.include('insufficient');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{auth_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fromAccountId\": \"{{account_id_savings}}\",\n  \"toAccountId\": \"{{account_id_current}}\",\n  \"amount\": 999999999\n}"
+            },
+            "url": "{{base_url}}/api/transfers"
+          }
+        },
+        {
+          "name": "[BUG HUNT] Transfer — negative amount (should be 400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// BUG #1: Negative amount allows stealing funds",
+                  "// This test documents the expected behavior",
+                  "pm.test('[BUG] Negative amount should be rejected with 400', () => {",
+                  "  pm.expect([400, 422]).to.include(pm.response.code);",
+                  "});",
+                  "",
+                  "if (pm.response.code === 201) {",
+                  "  console.warn('[CRITICAL BUG] Negative transfer succeeded! Funds stolen from recipient.');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{auth_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fromAccountId\": \"{{account_id_savings}}\",\n  \"toAccountId\": \"{{account_id_current}}\",\n  \"amount\": -5000\n}"
+            },
+            "url": "{{base_url}}/api/transfers"
+          }
+        },
+        {
+          "name": "[BUG HUNT] Transfer — zero amount (boundary)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Zero amount should be rejected', () => {",
+                  "  pm.expect([400, 422]).to.include(pm.response.code);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{auth_token}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fromAccountId\": \"{{account_id_savings}}\",\n  \"toAccountId\": \"{{account_id_current}}\",\n  \"amount\": 0\n}"
+            },
+            "url": "{{base_url}}/api/transfers"
+          }
+        },
+        {
+          "name": "Transfer — missing fields (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": ["pm.test('Status 400 when required fields missing', () => pm.response.to.have.status(400));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{auth_token}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\"fromAccountId\": \"{{account_id_savings}}\"}" },
+            "url": "{{base_url}}/api/transfers"
+          }
+        }
+      ]
+    },
+    {
+      "name": "4 — Transaction History",
+      "item": [
+        {
+          "name": "Get transaction history with pagination",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "",
+                  "const json = pm.response.json();",
+                  "pm.test('Has transactions array', () => pm.expect(json.transactions).to.be.an('array'));",
+                  "pm.test('Has pagination object', () => {",
+                  "  pm.expect(json.pagination).to.have.all.keys('page', 'limit', 'total', 'totalPages');",
+                  "});",
+                  "pm.test('Page = 1', () => pm.expect(json.pagination.page).to.equal(1));",
+                  "pm.test('Limit respected', () => pm.expect(json.transactions.length).to.be.at.most(5));",
+                  "",
+                  "if (json.transactions.length > 0) {",
+                  "  pm.test('Transaction has required fields', () => {",
+                  "    pm.expect(json.transactions[0]).to.include.keys('id', 'amount', 'type', 'status', 'createdAt');",
+                  "  });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{auth_token}}" }],
+            "url": {
+              "raw": "{{base_url}}/api/accounts/{{account_id_savings}}/transactions?page=1&limit=5",
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "5" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Transactions — limit cap at 100",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Limit capped at 100 (no infinite scroll exploit)', () => {",
+                  "  pm.expect(pm.response.json().pagination.limit).to.be.at.most(100);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{auth_token}}" }],
+            "url": {
+              "raw": "{{base_url}}/api/accounts/{{account_id_savings}}/transactions?limit=9999",
+              "query": [{ "key": "limit", "value": "9999" }]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "5 — Integration Flow (End-to-End)",
+      "item": [
+        {
+          "name": "FLOW: Login → Get accounts → Transfer → Verify balance",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "// This single test verifies the complete user journey",
+                  "// Pre-req: Reset DB so balances are predictable",
+                  "console.log('[INTEGRATION] Starting full transfer flow test');"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// This is the reset step — run the collection in order for full flow",
+                  "pm.test('Integration flow reset succeeded', () => pm.response.to.have.status(200));",
+                  "console.log('[INTEGRATION] DB reset — flow beginning');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{base_url}}/api/test/reset"
+          }
+        }
+      ]
+    }
+  ]
+}

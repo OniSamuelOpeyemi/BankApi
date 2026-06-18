@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE suite SYSTEM "http://testng.org/testng-1.0.dtd">
+
+<!--
+  TestNG Suite Configuration
+  Run specific groups via Maven: mvn test -Dgroups=smoke
+  Run all regression:           mvn test
+  Run headless Chrome in CI:    mvn test -Dheadless=true -Dbrowser=chrome
+-->
+
+<suite name="BankAPI Regression Suite" parallel="methods" thread-count="3" verbose="1">
+
+    <!-- Global parameters — overridden by system properties in CI -->
+    <parameter name="base.url"  value="http://localhost:3000"/>
+    <parameter name="api.url"   value="http://localhost:3000/api"/>
+    <parameter name="browser"   value="chrome"/>
+    <parameter name="headless"  value="true"/>
+
+    <!-- ─── SMOKE SUITE — runs in < 3 minutes on every commit ──── -->
+    <test name="Smoke Tests" preserve-order="true">
+        <groups>
+            <run><include name="smoke"/></run>
+        </groups>
+        <classes>
+            <class name="com.bank.tests.LoginTest"/>
+        </classes>
+    </test>
+
+    <!-- ─── FULL REGRESSION — nightly + pre-release ────────────── -->
+    <test name="Regression Tests" preserve-order="true">
+        <groups>
+            <run>
+                <include name="regression"/>
+                <include name="security"/>
+            </run>
+        </groups>
+        <classes>
+            <class name="com.bank.tests.LoginTest"/>
+        </classes>
+    </test>
+
+</suite>
