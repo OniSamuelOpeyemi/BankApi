@@ -1,0 +1,43 @@
+# Node dependencies
+/node_modules
+/api/node_modules
+/web/node_modules
+yarn-debug.log*
+yarn-error.log*
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+
+# Misc
+.cache/
+.sass-cache/
+*.pid
+*.seed
+*.pid.lock
+.turbo/
+coverage/
+dist/
+build/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+logs
+*.log
+
+# Runtime files
+*.pid
+*.seed
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE/editor folders
+.vscode/
+.idea/
+
+ # Local environment files
+.env    
