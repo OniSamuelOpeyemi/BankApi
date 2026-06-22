@@ -1,0 +1,352 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "BankAPI Mock Server",
+    "description": "Mock banking API for test automation training. Contains 3 intentional bugs for discovery.",
+    "version": "1.0.0",
+    "contact": {
+      "name": "BankAPI Test Suite"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3000",
+      "description": "Local development server"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "LoginRequest": {
+        "type": "object",
+        "required": ["email", "password"],
+        "properties": {
+          "email": { "type": "string", "format": "email", "example": "james@banktest.com" },
+          "password": { "type": "string", "example": "BankTest@123" }
+        }
+      },
+      "LoginResponse": {
+        "type": "object",
+        "properties": {
+          "token": { "type": "string", "description": "JWT token valid for 1 hour" },
+          "expiresIn": { "type": "integer", "example": 3600 },
+          "user": {
+            "type": "object",
+            "properties": {
+              "id":    { "type": "string", "example": "usr_001" },
+              "name":  { "type": "string", "example": "James Evans" },
+              "email": { "type": "string", "example": "james@banktest.com" },
+              "role":  { "type": "string", "enum": ["customer", "admin"] }
+            }
+          }
+        }
+      },
+      "Account": {
+        "type": "object",
+        "properties": {
+          "id":            { "type": "string", "example": "acc_001" },
+          "accountNumber": { "type": "string", "example": "0123456789" },
+          "type":          { "type": "string", "enum": ["savings", "current"] },
+          "balance":       { "type": "number", "example": 500000.00 },
+          "currency":      { "type": "string", "example": "NGN" },
+          "status":        { "type": "string", "enum": ["active", "inactive", "frozen"] }
+        }
+      },
+      "Transaction": {
+        "type": "object",
+        "properties": {
+          "id":            { "type": "string", "example": "txn_abc12345" },
+          "fromAccountId": { "type": "string", "example": "acc_001" },
+          "toAccountId":   { "type": "string", "example": "acc_002" },
+          "amount":        { "type": "number", "example": 10000.00 },
+          "type":          { "type": "string", "example": "transfer" },
+          "description":   { "type": "string", "example": "Rent payment" },
+          "status":        { "type": "string", "enum": ["completed", "pending", "failed"] },
+          "createdAt":     { "type": "string", "format": "date-time" }
+        }
+      },
+      "TransferRequest": {
+        "type": "object",
+        "required": ["fromAccountId", "toAccountId", "amount"],
+        "properties": {
+          "fromAccountId": { "type": "string", "example": "acc_001" },
+          "toAccountId":   { "type": "string", "example": "acc_002" },
+          "amount":        { "type": "number", "example": 10000, "description": "BUG #1: Negative values are accepted" },
+          "description":   { "type": "string", "example": "Monthly savings" }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": { "type": "string" }
+        }
+      }
+    }
+  },
+  "security": [{ "bearerAuth": [] }],
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Health check",
+        "tags": ["System"],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Server is healthy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status":      { "type": "string", "example": "healthy" },
+                    "timestamp":   { "type": "string", "format": "date-time" },
+                    "version":     { "type": "string", "example": "1.0.0" },
+                    "environment": { "type": "string", "example": "development" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "summary": "Login and receive JWT token",
+        "tags": ["Auth"],
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/LoginRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Login successful",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LoginResponse" }
+              }
+            }
+          },
+          "400": { "description": "Missing email or password", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Invalid credentials", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "429": { "description": "Account locked — too many failed attempts", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "summary": "Logout current session",
+        "tags": ["Auth"],
+        "responses": {
+          "200": { "description": "Logged out successfully" },
+          "401": { "description": "Unauthorized" }
+        }
+      }
+    },
+    "/api/auth/refresh": {
+      "post": {
+        "summary": "Refresh JWT token",
+        "tags": ["Auth"],
+        "responses": {
+          "200": {
+            "description": "New token issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token":     { "type": "string" },
+                    "expiresIn": { "type": "integer", "example": 3600 }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "Unauthorized" }
+        }
+      }
+    },
+    "/api/accounts": {
+      "get": {
+        "summary": "List authenticated user's accounts",
+        "tags": ["Accounts"],
+        "responses": {
+          "200": {
+            "description": "List of accounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "accounts": { "type": "array", "items": { "$ref": "#/components/schemas/Account" } },
+                    "count":    { "type": "integer" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "Unauthorized" }
+        }
+      }
+    },
+    "/api/accounts/{accountId}": {
+      "get": {
+        "summary": "Get a single account by ID",
+        "tags": ["Accounts"],
+        "parameters": [
+          { "name": "accountId", "in": "path", "required": true, "schema": { "type": "string" }, "example": "acc_001" }
+        ],
+        "responses": {
+          "200": { "description": "Account details", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Account" } } } },
+          "401": { "description": "Unauthorized" },
+          "403": { "description": "Forbidden — account belongs to another user" },
+          "404": { "description": "Account not found" }
+        }
+      }
+    },
+    "/api/accounts/{accountId}/balance": {
+      "get": {
+        "summary": "Get current balance for an account",
+        "tags": ["Accounts"],
+        "parameters": [
+          { "name": "accountId", "in": "path", "required": true, "schema": { "type": "string" }, "example": "acc_001" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current balance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "accountId": { "type": "string" },
+                    "balance":   { "type": "number" },
+                    "currency":  { "type": "string" },
+                    "asOf":      { "type": "string", "format": "date-time" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "Unauthorized" },
+          "403": { "description": "Forbidden" },
+          "404": { "description": "Account not found" }
+        }
+      }
+    },
+    "/api/accounts/{accountId}/transactions": {
+      "get": {
+        "summary": "Get paginated transaction history for an account",
+        "tags": ["Transactions"],
+        "parameters": [
+          { "name": "accountId", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "page",  "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 10, "maximum": 100 } },
+          { "name": "type",  "in": "query", "schema": { "type": "string", "example": "transfer" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated transaction list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "transactions": { "type": "array", "items": { "$ref": "#/components/schemas/Transaction" } },
+                    "pagination": {
+                      "type": "object",
+                      "properties": {
+                        "page":       { "type": "integer" },
+                        "limit":      { "type": "integer" },
+                        "total":      { "type": "integer" },
+                        "totalPages": { "type": "integer" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "Unauthorized" },
+          "403": { "description": "Forbidden" },
+          "404": { "description": "Account not found" }
+        }
+      }
+    },
+    "/api/transfers": {
+      "post": {
+        "summary": "Create a fund transfer between accounts",
+        "description": "**Known bugs (intentional):**\n- Bug #1: Negative `amount` is accepted — allows balance manipulation\n- Bug #2: No mutex on balance check — concurrent requests can overdraw\n- Bug #3: Response leaks `toBalance` (recipient's balance) to the sender",
+        "tags": ["Transfers"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TransferRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Transfer completed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "transaction":   { "$ref": "#/components/schemas/Transaction" },
+                    "fromBalance":   { "type": "number" },
+                    "toBalance":     { "type": "number", "description": "BUG #3: Should not be returned" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "description": "Missing required fields or invalid amount type" },
+          "401": { "description": "Unauthorized" },
+          "403": { "description": "Forbidden — source account not owned by user" },
+          "404": { "description": "Source or destination account not found" },
+          "422": { "description": "Insufficient funds" }
+        }
+      }
+    },
+    "/api/transfers/{transactionId}": {
+      "get": {
+        "summary": "Get a specific transaction by ID",
+        "tags": ["Transfers"],
+        "parameters": [
+          { "name": "transactionId", "in": "path", "required": true, "schema": { "type": "string" }, "example": "txn_001" }
+        ],
+        "responses": {
+          "200": { "description": "Transaction details", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Transaction" } } } },
+          "401": { "description": "Unauthorized" },
+          "403": { "description": "Forbidden — user not party to this transaction" },
+          "404": { "description": "Transaction not found" }
+        }
+      }
+    },
+    "/api/test/reset": {
+      "post": {
+        "summary": "Reset database to initial state (non-production only)",
+        "description": "Resets account balances and clears transactions. Blocked in production. Used for test isolation.",
+        "tags": ["Test Utilities"],
+        "security": [],
+        "responses": {
+          "200": { "description": "Database reset successful" },
+          "403": { "description": "Not available in production" }
+        }
+      }
+    }
+  }
+}
