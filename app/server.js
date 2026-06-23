@@ -42,7 +42,7 @@ let db = {
       email: 'james@banktest.com',
       // password: BankTest@123
       password: bcrypt.hashSync('BankTest@123', 10),
-      name: 'James Adesanya',
+      name: 'James Evans',
       role: 'customer',
       locked: false
     },
