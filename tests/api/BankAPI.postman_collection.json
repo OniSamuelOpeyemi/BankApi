@@ -108,6 +108,7 @@
                   "",
                   "// Chain token to subsequent requests",
                   "pm.collectionVariables.set('auth_token', json.token);",
+                  "pm.environment.set('auth_token', json.token);",
                   "console.log('[AUTH] Token saved:', json.token.substring(0,20) + '...');"
                 ]
               }
