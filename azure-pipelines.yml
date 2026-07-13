@@ -21,6 +21,7 @@
 #   DOCKER_USERNAME    — ACR username
 #   DOCKER_PASSWORD    — ACR password (secret)
 #   JWT_SECRET_STAGING — JWT secret for staging environment
+#   N.B. Credentials are not needed when using Azure DevOps service connections for Docker/ACR. 
 # ═══════════════════════════════════════════════════════════════════════
 
 trigger:
@@ -46,19 +47,21 @@ schedules:
     displayName: "Nightly regression — 02:00 UTC"
     branches:
       include:
-        - main
+        - master
     always: true  # run even if no changes
 
 variables:
   # Non-secret variables
   IMAGE_NAME:         "bankapi"
   IMAGE_TAG:          "$(Build.BuildId)"
-  FULL_IMAGE:         "$(DOCKER_REGISTRY)/$(IMAGE_NAME):$(IMAGE_TAG)"
+  FULL_IMAGE:         "$(repositoryName):$(IMAGE_TAG)"
   NODE_VERSION:       "20.x"
   PYTHON_VERSION:     "3.11"
+  repositoryName:      "oniesammy/bankapi"
+  CONTAINER_REGISTRY:   "Dockerconnect"  # Name of Docker service connection in Azure DevOps
 
   # Pipeline behaviour
-  IS_MAIN_BRANCH:     $[eq(variables['Build.SourceBranch'], 'refs/heads/main')]
+  IS_MAIN_BRANCH:     $[eq(variables['Build.SourceBranch'], 'refs/heads/master')]
   IS_NIGHTLY:         $[eq(variables['Build.Reason'], 'Schedule')]
 
 pool:
@@ -74,7 +77,7 @@ stages:
   jobs:
 
   - job: BuildAndPush
-    displayName: "Build Docker image + push to ACR"
+    displayName: "Build Docker image + push to Docker registry"
     steps:
 
     - task: NodeTool@0
@@ -92,19 +95,20 @@ stages:
       displayName: "Build Docker image"
       inputs:
         command: build
-        dockerfile: "app/Dockerfile"
+        Dockerfile: "app/Dockerfile"
         buildContext: "app"
-        repository: "$(DOCKER_REGISTRY)/$(IMAGE_NAME)"
+        containerRegistry: "$(CONTAINER_REGISTRY)"  # Use service connection for secure auth
+        repository: "$(repositoryName)"
         tags: |
           $(IMAGE_TAG)
           latest
-        arguments: "--target production"
+        arguments: "--target development --build-arg NODE_ENV=production"
 
     # Security: scan image before pushing (fail before registry pollution)
     - script: |
         npm install -g snyk
         snyk auth $(SNYK_TOKEN)
-        snyk container test $(DOCKER_REGISTRY)/$(IMAGE_NAME):$(IMAGE_TAG) \
+        snyk container test $(repositoryName):$(IMAGE_TAG) \
           --severity-threshold=high \
           --policy-path=.snyk \
           --json-file-output=$(Build.ArtifactStagingDirectory)/snyk-container-build.json \
@@ -118,11 +122,11 @@ stages:
         SNYK_TOKEN: $(SNYK_TOKEN)
 
     - task: Docker@2
-      displayName: "Push image to ACR"
+      displayName: "Push image to Docker registry"
       condition: and(succeeded(), eq(variables.IS_MAIN_BRANCH, 'true'))
       inputs:
         command: push
-        repository: "$(DOCKER_REGISTRY)/$(IMAGE_NAME)"
+        repository: "$(repositoryName)"
         tags: |
           $(IMAGE_TAG)
           latest
