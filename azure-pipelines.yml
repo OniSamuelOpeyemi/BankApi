@@ -396,13 +396,12 @@ stages:
         artifactName: "snyk-reports"
 
     # Publish security scan results to Azure DevOps Security tab
-    - task: PublishSecurityAnalysisLogs@3
-      displayName: "Publish to Azure Security tab"
+    - task: PublishBuildArtifacts@1
+      displayName: "Publish Snyk SARIF to pipeline artifacts"
       condition: always()
       inputs:
-        ArtifactName: "CodeAnalysisLogs"
-        ArtifactType: "Container"
-
+        pathToPublish: "reports/snyk"
+        artifactName: "CodeAnalysisLogs"
 
 # ═══════════════════════════════════════════════════════════════════════
 # STAGE 5 — PERFORMANCE TESTING (JMeter — SLA gate)
