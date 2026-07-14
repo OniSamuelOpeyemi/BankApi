@@ -102,7 +102,7 @@ stages:
         tags: |
           $(IMAGE_TAG)
           latest
-        arguments: "--target development --build-arg NODE_ENV=production"
+        arguments: "--target production --build-arg NODE_ENV=production"
 
     # Security: scan image before pushing (fail before registry pollution)
     - script: |
